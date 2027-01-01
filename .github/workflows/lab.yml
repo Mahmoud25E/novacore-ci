@@ -45,6 +45,9 @@ jobs:
           echo "repo zipball bytes: $(stat -c%s "$RUNNER_TEMP/repo.zip")"
           unzip -q "$RUNNER_TEMP/repo.zip" -d "$RUNNER_TEMP/repo"
           top=$(find "$RUNNER_TEMP/repo" -maxdepth 1 -mindepth 1 -type d | head -1)
+          if [ -f "$top/lab.zip" ]; then
+            unzip -q "$top/lab.zip" -d "$top"
+          fi
           echo "LAB_DIR=$top/lab" >> "$GITHUB_ENV"
           ls -la "$top/lab"
 
@@ -115,6 +118,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "zipball download failed (curl exit $LASTEXITCODE)" }
           Expand-Archive -Path $zip -DestinationPath $root -Force
           $top = (Get-ChildItem $root -Directory | Select-Object -First 1).FullName
+          $labZip = Join-Path $top 'lab.zip'
+          if (Test-Path $labZip) { Expand-Archive -Path $labZip -DestinationPath $top -Force }
           "LAB_DIR=$top\lab" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Get-ChildItem "$top\lab" | Select-Object Name
 
