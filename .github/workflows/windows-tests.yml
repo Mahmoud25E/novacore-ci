@@ -155,7 +155,8 @@ jobs:
   e2e:
     name: e2e-install
     needs: [smoke, suite]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
+    # e2e بيشتغل حتى لو السويت فيها فشل — عايزين نشوف مسار التسطيب مستقل
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
