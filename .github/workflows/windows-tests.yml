@@ -89,6 +89,17 @@ jobs:
               $copied++
             }
             "harness: copied $copied files from the repo ci/windows folder (authoritative)"
+            # PowerShell 5.1 needs a UTF-8 BOM for these files, and the product's
+            # build.ps1 refuses to build when one is missing. Normalise here so the
+            # harness can never break the build.
+            Get-ChildItem $dstDir -Filter *.ps1 -File | ForEach-Object {
+              $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+              if (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+                $text = [System.IO.File]::ReadAllText($_.FullName)
+                [System.IO.File]::WriteAllText($_.FullName, $text, (New-Object System.Text.UTF8Encoding($true)))
+                "bom: added to $($_.Name)"
+              }
+            }
           } else {
             "harness: no repo ci/windows folder found, using the ones inside project.zip"
           }
@@ -321,6 +332,17 @@ jobs:
               $copied++
             }
             "harness: copied $copied files from the repo ci/windows folder (authoritative)"
+            # PowerShell 5.1 needs a UTF-8 BOM for these files, and the product's
+            # build.ps1 refuses to build when one is missing. Normalise here so the
+            # harness can never break the build.
+            Get-ChildItem $dstDir -Filter *.ps1 -File | ForEach-Object {
+              $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+              if (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+                $text = [System.IO.File]::ReadAllText($_.FullName)
+                [System.IO.File]::WriteAllText($_.FullName, $text, (New-Object System.Text.UTF8Encoding($true)))
+                "bom: added to $($_.Name)"
+              }
+            }
           } else {
             "harness: no repo ci/windows folder found, using the ones inside project.zip"
           }
