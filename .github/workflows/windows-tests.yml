@@ -266,8 +266,9 @@ jobs:
 
   e2e:
     name: e2e-install
-    needs: [smoke, summary]
-    # e2e بيشتغل حتى لو السويت فيها فشل — عايزين نشوف مسار التسطيب مستقل
+    # 4.3.14: الـe2e مستقل تمامًا عن السويت — بيبدأ مع الشرائح بالتوازي،
+    # مش مستني الـsummary ومش بيتأثر بفشل السويت. إشارته أهم وأسرع.
+    needs: [smoke]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
     runs-on: windows-latest
     timeout-minutes: 90
