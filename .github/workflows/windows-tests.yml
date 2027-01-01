@@ -67,6 +67,13 @@ jobs:
           "project.zip bytes: $((Get-Item $proj).Length)"
           Expand-Archive -Path $proj -DestinationPath "$root\src" -Force
           "files in src: $((Get-ChildItem "$root\src" -Recurse -File).Count)"
+          # 4.3.14: البصمة اللي بيتقاس عليها فعلاً — مش بنفترض إن main هو اللي نزل
+          $vline = (Select-String -Path "$root\src\novacore_server.py" -Pattern '^VERSION = ' -ErrorAction SilentlyContinue | Select-Object -First 1).Line
+          "BUILD UNDER TEST: " + ($vline -replace '^VERSION = "([^"]+)".*','$1')
+          $zlen = (Get-Item $proj).Length
+          "project.zip bytes: $zlen"
+          $hsh = (Get-FileHash $proj -Algorithm SHA256).Hash.ToLower()
+          "project.zip sha256: $hsh"
 
       - name: Use the repo copy of the harness (authoritative, fixed version)
         shell: pwsh
@@ -124,6 +131,13 @@ jobs:
           if (-not (Test-Path $proj)) { throw "project.zip not found in the private repo root" }
           Expand-Archive -Path $proj -DestinationPath "$root\src" -Force
           "files in src: $((Get-ChildItem "$root\src" -Recurse -File).Count)"
+          # 4.3.14: البصمة اللي بيتقاس عليها فعلاً — مش بنفترض إن main هو اللي نزل
+          $vline = (Select-String -Path "$root\src\novacore_server.py" -Pattern '^VERSION = ' -ErrorAction SilentlyContinue | Select-Object -First 1).Line
+          "BUILD UNDER TEST: " + ($vline -replace '^VERSION = "([^"]+)".*','$1')
+          $zlen = (Get-Item $proj).Length
+          "project.zip bytes: $zlen"
+          $hsh = (Get-FileHash $proj -Algorithm SHA256).Hash.ToLower()
+          "project.zip sha256: $hsh"
 
       - name: Install runtime dependencies
         shell: pwsh
@@ -279,6 +293,13 @@ jobs:
           if (-not (Test-Path $proj)) { throw "project.zip not found in the private repo root" }
           Expand-Archive -Path $proj -DestinationPath "$root\src" -Force
           "files in src: $((Get-ChildItem "$root\src" -Recurse -File).Count)"
+          # 4.3.14: البصمة اللي بيتقاس عليها فعلاً — مش بنفترض إن main هو اللي نزل
+          $vline = (Select-String -Path "$root\src\novacore_server.py" -Pattern '^VERSION = ' -ErrorAction SilentlyContinue | Select-Object -First 1).Line
+          "BUILD UNDER TEST: " + ($vline -replace '^VERSION = "([^"]+)".*','$1')
+          $zlen = (Get-Item $proj).Length
+          "project.zip bytes: $zlen"
+          $hsh = (Get-FileHash $proj -Algorithm SHA256).Hash.ToLower()
+          "project.zip sha256: $hsh"
 
       - name: Use the repo copy of the harness (authoritative, fixed version)
         shell: pwsh
