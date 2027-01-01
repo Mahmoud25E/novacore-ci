@@ -93,11 +93,15 @@ jobs:
           Get-ChildItem $src | Select-Object -First 20 -ExpandProperty Name
 
   suite:
-    name: suite
+    name: suite-${{ matrix.shard }}
     needs: smoke
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
     runs-on: windows-latest
-    timeout-minutes: 180
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Download private repo (zipball) and unpack
         shell: pwsh
@@ -130,31 +134,27 @@ jobs:
       - name: Runner identity (admin or not)
         shell: pwsh
         run: |
-          whoami
-          "IsAdmin: " + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-          whoami /groups | Select-String -Pattern 'S-1-5-32-544|S-1-16-12288|S-1-16-8192|Mandatory Label' | ForEach-Object { $_.Line.Trim() }
+          $u = whoami
+          $a = "IsAdmin: " + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $g = whoami /groups | Select-String -Pattern 'S-1-5-32-544|S-1-16-12288|S-1-16-8192|Mandatory Label' | ForEach-Object { $_.Line.Trim() }
+          $u; $a; $g
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ("### runner $env:RUNNER_NAME`n``````n$u`n$a`n$($g -join "`n")`n``````") -Encoding UTF8
 
-      - name: Run the full test suite (one process per file)
+      - name: Run suite shard ${{ matrix.shard }}/4
         shell: pwsh
         working-directory: C:\novacore-e2e\src
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
           $env:PYTHONUTF8 = '1'
-          python ci\windows\run_tests_sliced.py --project "$env:E2E_ROOT\src" --logs test-logs --timeout 900 2>&1 | Tee-Object -FilePath "$env:E2E_ROOT\suite.log"
-          $rc = $LASTEXITCODE
-          $tail = Get-Content "$env:E2E_ROOT\suite.log" -Tail 60
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### suite tail`n``````" -Encoding UTF8
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($tail -join "`n") -Encoding UTF8
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "``````" -Encoding UTF8
-          "suite exit code: $rc"
-          if ($rc -ne 0) { exit $rc }
+          python ci\windows\run_tests_sliced.py --project "$env:E2E_ROOT\src" --logs "test-logs-${{ matrix.shard }}" --shard "${{ matrix.shard }}/4" --json-out "$env:E2E_ROOT\shard-${{ matrix.shard }}.json" --timeout 240
+          exit $LASTEXITCODE
 
       - name: Extract harden/ACL lines from per-file logs
         if: always()
         shell: pwsh
         run: |
           $pat = '\[harden\]|protected=|aces=|icacls|Set-Acl|UnauthorizedAccess|Access is denied|AccessDenied'
-          $dir = "$env:E2E_ROOT\src\test-logs"
+          $dir = "$env:E2E_ROOT\src\test-logs-${{ matrix.shard }}"
           $out = @()
           if (Test-Path $dir) {
             Get-ChildItem $dir -Filter '*.log' | ForEach-Object {
@@ -165,23 +165,91 @@ jobs:
               }
             }
           }
-          if (-not $out) { $out = @('مفيش أي سطر harden/ACL في لوجات الملفات') }
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($out -join "`n") -Encoding UTF8
+          if (-not $out) { $out = @('مفيش أي سطر harden/ACL في لوجات الشريحة ${{ matrix.shard }}') }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ("## shard ${{ matrix.shard }}`n" + ($out -join "`n")) -Encoding UTF8
           $out -join "`n"
 
-      - name: Upload suite logs
+      - name: Upload shard report and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: suite-logs
+          name: shard-${{ matrix.shard }}
           path: |
-            C:\novacore-e2e\suite.log
-            C:\novacore-e2e\src\test-logs
+            C:\novacore-e2e\shard-${{ matrix.shard }}.json
+            C:\novacore-e2e\src\test-logs-${{ matrix.shard }}
           if-no-files-found: ignore
+
+  summary:
+    name: suite-summary
+    needs: [smoke, suite]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download all shard reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+          path: D:\shards
+
+      - name: Build the combined table
+        shell: pwsh
+        run: |
+          $rows = @()
+          $failedFiles = @()
+          $hungFiles = @()
+          $failedTests = @()
+          $slowAll = @()
+          $totalFiles = 0; $totalPass = 0
+          Get-ChildItem 'D:\shards' -Filter 'shard-*.json' -ErrorAction SilentlyContinue | ForEach-Object {
+            $j = Get-Content $_.FullName -Raw | ConvertFrom-Json
+            $totalFiles += [int]$j.files
+            $totalPass += [int]$j.passed_files
+            $fails = @($j.failed_files | Where-Object { "$($_.status)" -notlike 'TIMEOUT*' })
+            $hung = @($j.failed_files | Where-Object { "$($_.status)" -like 'TIMEOUT*' })
+            $rows += "| $($j.shard) | $($j.files) | $($j.passed_files) | $($fails.Count) | $($hung.Count) | $($j.tests_ran) | $($j.fail) | $($j.err) | $($j.skip) | $($j.duration_secs)s |"
+            foreach ($ff in $fails) { $failedFiles += "$($j.shard) :: $($ff.file) — $($ff.status)" }
+            foreach ($ff in $hung) { $hungFiles += "$($j.shard) :: $($ff.file) — $($ff.status)" }
+            foreach ($ft in $j.failed_tests) { $failedTests += $ft }
+            foreach ($sl in $j.slowest) { $slowAll += [pscustomobject]@{ file = $sl.file; secs = [int]$sl.secs; shard = $j.shard } }
+          }
+          $s = @()
+          $s += "## suite (4 shards)"
+          $s += ""
+          $s += "| shard | ملفات | عدّى | فشل | علّق | اختبارات | fail | err | skip | زمن |"
+          $s += "|---|---|---|---|---|---|---|---|---|---|"
+          $s += $rows
+          $s += ""
+          $s += "**الإجمالي: $totalFiles ملف | عدّى: $totalPass | فشل: $($failedFiles.Count) | علّق: $($hungFiles.Count)**"
+          $s += ""
+          if ($failedFiles.Count) {
+            $s += "### ملفات فشلت ($($failedFiles.Count))"
+            $failedFiles | ForEach-Object { $s += "- $_" }
+          } else { $s += "### مفيش ملف فشل" }
+          if ($hungFiles.Count) {
+            $s += ""
+            $s += "### ملفات علّقت (كود 124 بعد 240 ث) — $($hungFiles.Count)"
+            $hungFiles | ForEach-Object { $s += "- $_" }
+          }
+          if ($failedTests.Count) {
+            $s += ""
+            $s += "### اختبارات فشلت ($($failedTests.Count))"
+            $failedTests | Select-Object -First 80 | ForEach-Object { $s += "- ``$_``" }
+          }
+          if ($slowAll.Count) {
+            $s += ""
+            $s += "### أبطأ 10 ملفات"
+            $slowAll | Sort-Object secs -Descending | Select-Object -First 10 | ForEach-Object { $s += "- ``$($_.file)`` — $($_.secs) ث (shard $($_.shard))" }
+          }
+          $text = $s -join "`n"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text -Encoding UTF8
+          $text
+          if (-not (Get-ChildItem 'D:\shards' -Filter 'shard-*.json' -ErrorAction SilentlyContinue)) { throw "مفيش أي تقرير شريحة اتلقى" }
 
   e2e:
     name: e2e-install
-    needs: [smoke, suite]
+    needs: [smoke, summary]
     # e2e بيشتغل حتى لو السويت فيها فشل — عايزين نشوف مسار التسطيب مستقل
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
     runs-on: windows-latest
