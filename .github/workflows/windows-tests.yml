@@ -143,6 +143,9 @@ jobs:
       - name: Run suite shard ${{ matrix.shard }}/4
         shell: pwsh
         working-directory: C:\novacore-e2e\src
+        env:
+          NETPULSE_TEST_MODE: '1'
+          NETPULSE_SKIP_HARDEN: '1'
         run: |
           $env:PYTHONIOENCODING = 'utf-8'
           $env:PYTHONUTF8 = '1'
