@@ -2,6 +2,9 @@ name: novacore-windows-tests
 
 # Public harness repo. Contains NO product code and NO company data.
 # The private product tree is pulled at run time with a fine-grained read-only PAT.
+#
+# push to main  -> smoke only (fast, proves the pipeline + secret)
+# workflow_dispatch with run_full_suite=true -> smoke -> full suite (167 files) -> e2e
 
 on:
   push:
@@ -9,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       run_full_suite:
-        description: "Run the full Windows e2e suite (30-45 min)"
+        description: "Run the full Windows suite + e2e (45-60 min)"
         type: boolean
         default: false
 
@@ -65,6 +68,19 @@ jobs:
           Expand-Archive -Path $proj -DestinationPath "$root\src" -Force
           "files in src: $((Get-ChildItem "$root\src" -Recurse -File).Count)"
 
+      - name: Use the repo copy of the harness (authoritative, fixed version)
+        shell: pwsh
+        run: |
+          $top = (Get-ChildItem "$env:E2E_ROOT\repo" -Directory | Select-Object -First 1).FullName
+          $repoHarness = Join-Path $top 'ci\windows\e2e-install.ps1'
+          $dst = "$env:E2E_ROOT\src\ci\windows\e2e-install.ps1"
+          if (Test-Path $repoHarness) {
+            Copy-Item $repoHarness $dst -Force
+            "harness: using the repo copy ci/windows/e2e-install.ps1 (fixed)"
+          } else {
+            "harness: no repo copy found, using the one inside project.zip"
+          }
+
       - name: Verify harness is present
         shell: pwsh
         run: |
@@ -73,14 +89,15 @@ jobs:
           "harness e2e-install.ps1 : " + (Test-Path $h)
           "harness e2e-cleanup.ps1 : " + (Test-Path "$src\ci\windows\e2e-cleanup.ps1")
           if (-not (Test-Path $h)) { throw "harness missing at $h" }
+          "Invoke-Native present    : " + [bool](Select-String -Path $h -Pattern 'function Invoke-Native' -Quiet)
           Get-ChildItem $src | Select-Object -First 20 -ExpandProperty Name
 
-  e2e:
-    name: e2e-install
+  suite:
+    name: suite
     needs: smoke
-    if: ${{ github.event_name == 'push' || inputs.run_full_suite }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Download private repo (zipball) and unpack
         shell: pwsh
@@ -96,16 +113,86 @@ jobs:
           curl.exe -sS -L --fail --retry 3 --retry-delay 2 -H "Authorization: Bearer $env:NOVACORE_READ_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -o $zip $api
           if ($LASTEXITCODE -ne 0) { throw "zipball download failed (curl exit $LASTEXITCODE)" }
           $len = (Get-Item $zip).Length
-          "repo zipball bytes: $len"
           if ($len -lt 10000) { throw "zipball too small ($len bytes) - token or repo access problem" }
           Expand-Archive -Path $zip -DestinationPath "$root\repo" -Force
           $top = Get-ChildItem "$root\repo" -Directory | Select-Object -First 1
-          "repo root: $($top.Name)"
           $proj = Join-Path $top.FullName 'project.zip'
           if (-not (Test-Path $proj)) { throw "project.zip not found in the private repo root" }
-          "project.zip bytes: $((Get-Item $proj).Length)"
           Expand-Archive -Path $proj -DestinationPath "$root\src" -Force
           "files in src: $((Get-ChildItem "$root\src" -Recurse -File).Count)"
+
+      - name: Install runtime dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check --quiet cryptography ldap3 pyasn1 openpyxl pymupdf psycopg[binary]
+          python -c "import cryptography, ldap3; print('deps OK')"
+
+      - name: Run the full test suite (one process per file)
+        shell: pwsh
+        working-directory: C:\novacore-e2e\src
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONUTF8 = '1'
+          python ci\windows\run_tests_sliced.py --project "$env:E2E_ROOT\src" --logs test-logs --timeout 900 2>&1 | Tee-Object -FilePath "$env:E2E_ROOT\suite.log"
+          $rc = $LASTEXITCODE
+          $tail = Get-Content "$env:E2E_ROOT\suite.log" -Tail 60
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### suite tail`n``````" -Encoding UTF8
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($tail -join "`n") -Encoding UTF8
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "``````" -Encoding UTF8
+          "suite exit code: $rc"
+          if ($rc -ne 0) { exit $rc }
+
+      - name: Upload suite logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-logs
+          path: |
+            C:\novacore-e2e\suite.log
+            C:\novacore-e2e\src\test-logs
+          if-no-files-found: ignore
+
+  e2e:
+    name: e2e-install
+    needs: [smoke, suite]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_full_suite }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Download private repo (zipball) and unpack
+        shell: pwsh
+        env:
+          NOVACORE_READ_TOKEN: ${{ secrets.NOVACORE_READ_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:E2E_ROOT
+          New-Item -ItemType Directory -Force -Path $root,"$root\repo","$root\src" | Out-Null
+          $zip = Join-Path $root 'repo.zip'
+          $api = "https://api.github.com/repos/$env:PRIVATE_REPO/zipball/main"
+          if (-not $env:NOVACORE_READ_TOKEN) { throw "NOVACORE_READ_TOKEN secret is missing" }
+          curl.exe -sS -L --fail --retry 3 --retry-delay 2 -H "Authorization: Bearer $env:NOVACORE_READ_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -o $zip $api
+          if ($LASTEXITCODE -ne 0) { throw "zipball download failed (curl exit $LASTEXITCODE)" }
+          $len = (Get-Item $zip).Length
+          if ($len -lt 10000) { throw "zipball too small ($len bytes) - token or repo access problem" }
+          Expand-Archive -Path $zip -DestinationPath "$root\repo" -Force
+          $top = Get-ChildItem "$root\repo" -Directory | Select-Object -First 1
+          $proj = Join-Path $top.FullName 'project.zip'
+          if (-not (Test-Path $proj)) { throw "project.zip not found in the private repo root" }
+          Expand-Archive -Path $proj -DestinationPath "$root\src" -Force
+          "files in src: $((Get-ChildItem "$root\src" -Recurse -File).Count)"
+
+      - name: Use the repo copy of the harness (authoritative, fixed version)
+        shell: pwsh
+        run: |
+          $top = (Get-ChildItem "$env:E2E_ROOT\repo" -Directory | Select-Object -First 1).FullName
+          $repoHarness = Join-Path $top 'ci\windows\e2e-install.ps1'
+          $dst = "$env:E2E_ROOT\src\ci\windows\e2e-install.ps1"
+          if (Test-Path $repoHarness) {
+            Copy-Item $repoHarness $dst -Force
+            "harness: using the repo copy ci/windows/e2e-install.ps1 (fixed)"
+          } else {
+            "harness: no repo copy found, using the one inside project.zip"
+          }
 
       - name: Run e2e harness
         shell: pwsh
