@@ -1,0 +1,125 @@
+name: novacore-lab
+
+# Virtual lab for testing the new modules without a real customer environment.
+# Linux side: LDAP, mail, SNMP (UPS RFC 1628 + Printer MIB) and a mock
+# provisioning REST API, all in containers on one internal network.
+# Windows side: real DHCP + WDS roles on a Windows Server runner, with a real
+# PXE DHCPDISCOVER probe (nothing boots: runners have no nested virtualization).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lab/**'
+      - '.github/workflows/lab.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: novacore-lab-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PRIVATE_REPO: Mahmoud25E/novacore-windows-ci
+
+jobs:
+  linux-lab:
+    name: linux-lab
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Pull the lab files from the private repo
+        env:
+          NOVACORE_READ_TOKEN: ${{ secrets.NOVACORE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/repo"
+          curl -sS -L --fail --retry 3 --retry-delay 2 \
+            -H "Authorization: Bearer $NOVACORE_READ_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -o "$RUNNER_TEMP/repo.zip" \
+            "https://api.github.com/repos/$PRIVATE_REPO/zipball/main"
+          echo "repo zipball bytes: $(stat -c%s "$RUNNER_TEMP/repo.zip")"
+          unzip -q "$RUNNER_TEMP/repo.zip" -d "$RUNNER_TEMP/repo"
+          top=$(find "$RUNNER_TEMP/repo" -maxdepth 1 -mindepth 1 -type d | head -1)
+          echo "LAB_DIR=$top/lab" >> "$GITHUB_ENV"
+          ls -la "$top/lab"
+
+      - name: Start the lab
+        run: |
+          set -euo pipefail
+          cd "$LAB_DIR"
+          docker compose version
+          docker compose up -d --build
+          docker compose ps
+          for i in $(seq 1 60); do
+            notready=$(docker compose ps --format '{{.Name}} {{.Health}}' | awk '$2!="" && $2!="healthy" {print $1}' | wc -l)
+            if [ "$notready" -eq 0 ]; then echo "all services healthy"; break; fi
+            sleep 3
+            if [ "$i" -eq 60 ]; then echo "still not healthy:"; docker compose ps; docker compose logs --tail 60; exit 1; fi
+          done
+          docker compose ps
+
+      - name: Verify every service answers
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet ldap3
+          cd "$LAB_DIR"
+          python3 scripts/verify.py | tee "$RUNNER_TEMP/verify.txt"
+
+      - name: Write the lab summary
+        if: always()
+        run: |
+          {
+            echo "## lab (linux containers)"
+            echo ''
+            echo '| service | what it stands in for |'
+            echo '|---|---|'
+            echo '| ldap.lab.local:389 | OpenLDAP directory: 3 people, 2 groups, service account |'
+            echo '| mail.lab.local:1025 / :8025 | SMTP sink + mailbox API (Mailpit) |'
+            echo '| snmp.lab.local:161 | snmpd simulator: UPS (RFC 1628) + Printer MIB (RFC 3805) |'
+            echo '| api.lab.local:8080 | external account-provisioning REST API (Bearer token) |'
+            echo ''
+            echo '```'
+            cat "$RUNNER_TEMP/verify.txt" 2>/dev/null || echo 'no verify output'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dump service logs on failure
+        if: failure()
+        run: cd "$LAB_DIR" && docker compose logs --tail 80
+
+      - name: Tear down
+        if: always()
+        run: cd "$LAB_DIR" && docker compose down -v --remove-orphans || true
+
+  windows-pxe:
+    name: windows-pxe
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Pull the lab files from the private repo
+        shell: pwsh
+        env:
+          NOVACORE_READ_TOKEN: ${{ secrets.NOVACORE_READ_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'labrepo'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'repo.zip'
+          $api = "https://api.github.com/repos/$env:PRIVATE_REPO/zipball/main"
+          curl.exe -sS -L --fail --retry 3 --retry-delay 2 -H "Authorization: Bearer $env:NOVACORE_READ_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" -o $zip $api
+          if ($LASTEXITCODE -ne 0) { throw "zipball download failed (curl exit $LASTEXITCODE)" }
+          Expand-Archive -Path $zip -DestinationPath $root -Force
+          $top = (Get-ChildItem $root -Directory | Select-Object -First 1).FullName
+          "LAB_DIR=$top\lab" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-ChildItem "$top\lab" | Select-Object Name
+
+      - name: Run the PXE lab
+        shell: pwsh
+        run: |
+          $lab = $env:LAB_DIR
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$lab\windows\pxe-lab.ps1"
