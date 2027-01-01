@@ -79,13 +79,18 @@ jobs:
         shell: pwsh
         run: |
           $top = (Get-ChildItem "$env:E2E_ROOT\repo" -Directory | Select-Object -First 1).FullName
-          $repoHarness = Join-Path $top 'ci\windows\e2e-install.ps1'
-          $dst = "$env:E2E_ROOT\src\ci\windows\e2e-install.ps1"
-          if (Test-Path $repoHarness) {
-            Copy-Item $repoHarness $dst -Force
-            "harness: using the repo copy ci/windows/e2e-install.ps1 (fixed)"
+          $repoWin = Join-Path $top 'ci\windows'
+          $dstDir = "$env:E2E_ROOT\src\ci\windows"
+          if (Test-Path $repoWin) {
+            New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+            $copied = 0
+            Get-ChildItem $repoWin -File | ForEach-Object {
+              Copy-Item $_.FullName (Join-Path $dstDir $_.Name) -Force
+              $copied++
+            }
+            "harness: copied $copied files from the repo ci/windows folder (authoritative)"
           } else {
-            "harness: no repo copy found, using the one inside project.zip"
+            "harness: no repo ci/windows folder found, using the ones inside project.zip"
           }
 
       - name: Verify harness is present
@@ -306,13 +311,18 @@ jobs:
         shell: pwsh
         run: |
           $top = (Get-ChildItem "$env:E2E_ROOT\repo" -Directory | Select-Object -First 1).FullName
-          $repoHarness = Join-Path $top 'ci\windows\e2e-install.ps1'
-          $dst = "$env:E2E_ROOT\src\ci\windows\e2e-install.ps1"
-          if (Test-Path $repoHarness) {
-            Copy-Item $repoHarness $dst -Force
-            "harness: using the repo copy ci/windows/e2e-install.ps1 (fixed)"
+          $repoWin = Join-Path $top 'ci\windows'
+          $dstDir = "$env:E2E_ROOT\src\ci\windows"
+          if (Test-Path $repoWin) {
+            New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+            $copied = 0
+            Get-ChildItem $repoWin -File | ForEach-Object {
+              Copy-Item $_.FullName (Join-Path $dstDir $_.Name) -Force
+              $copied++
+            }
+            "harness: copied $copied files from the repo ci/windows folder (authoritative)"
           } else {
-            "harness: no repo copy found, using the one inside project.zip"
+            "harness: no repo ci/windows folder found, using the ones inside project.zip"
           }
 
       - name: Run e2e harness
