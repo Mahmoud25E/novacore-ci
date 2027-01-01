@@ -127,6 +127,13 @@ jobs:
           python -m pip install --disable-pip-version-check --quiet cryptography ldap3 pyasn1 openpyxl pymupdf psycopg[binary]
           python -c "import cryptography, ldap3; print('deps OK')"
 
+      - name: Runner identity (admin or not)
+        shell: pwsh
+        run: |
+          whoami
+          "IsAdmin: " + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          whoami /groups | Select-String -Pattern 'S-1-5-32-544|S-1-16-12288|S-1-16-8192|Mandatory Label' | ForEach-Object { $_.Line.Trim() }
+
       - name: Run the full test suite (one process per file)
         shell: pwsh
         working-directory: C:\novacore-e2e\src
@@ -141,6 +148,26 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "``````" -Encoding UTF8
           "suite exit code: $rc"
           if ($rc -ne 0) { exit $rc }
+
+      - name: Extract harden/ACL lines from per-file logs
+        if: always()
+        shell: pwsh
+        run: |
+          $pat = '\[harden\]|protected=|aces=|icacls|Set-Acl|UnauthorizedAccess|Access is denied|AccessDenied'
+          $dir = "$env:E2E_ROOT\src\test-logs"
+          $out = @()
+          if (Test-Path $dir) {
+            Get-ChildItem $dir -Filter '*.log' | ForEach-Object {
+              $hits = Select-String -Path $_.FullName -Pattern $pat -ErrorAction SilentlyContinue
+              if ($hits) {
+                $out += "### $($_.Name)"
+                $out += ($hits | Select-Object -First 25 | ForEach-Object { "  " + $_.Line.Trim() })
+              }
+            }
+          }
+          if (-not $out) { $out = @('مفيش أي سطر harden/ACL في لوجات الملفات') }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($out -join "`n") -Encoding UTF8
+          $out -join "`n"
 
       - name: Upload suite logs
         if: always()
